@@ -1,0 +1,304 @@
+diff -ru v1/metal/demod_binary_metal.cpp v2/metal/demod_binary_metal.cpp
+--- v1/metal/demod_binary_metal.cpp	2026-12-20 01:05:17.452612703 +0100
++++ v2/metal/demod_binary_metal.cpp	2026-12-20 01:05:50.770631712 +0100
+@@ -71,7 +71,7 @@
+ MTL::Buffer *cosLUTDeviceBuffer = NULL;
+ MTL::Buffer *modTimeOffsetsDeviceBuffer = NULL;
+ MTL::Buffer *timeSeriesLengthDeviceBuffer = NULL;
+-MTL::Buffer *resampledTimeSeriesDeviceBuffer = NULL;
++static float paddingMean = 0.0f;
+ MTL::Buffer *timeSeriesMeanDeviceBuffer = NULL;
+ MTL::Buffer *deviceBuffer = NULL;
+ MTL::Buffer *powerspectrumDeviceBuffer = NULL;
+@@ -291,19 +291,6 @@
+   logMessage(debug, true, "Allocated modulated time series length device memory: %i bytes\n",
+              sizeof(int));
+ 
+-  // allocate device memory for resampled time series
+-  // TODO: is this true? (we need twice the amount of samples as buffer because of the fake C2C FFT
+-  // input (split-complex)
+-  resampledTimeSeriesDeviceBuffer =
+-      device->newBuffer(2 * params->nsamples * sizeof(float), MTL::ResourceStorageModeShared);
+-  if (!resampledTimeSeriesDeviceBuffer) {
+-    logMessage(error, true, "Error allocating modulated time series device memory: %i bytes\n",
+-               2 * params->nsamples_unpadded * sizeof(float));
+-    return (RADPUL_METAL_MEM_ALLOC_DEVICE);
+-  }
+-  logMessage(debug, true, "Allocated modulated time series device memory: %i bytes\n",
+-             2 * params->nsamples_unpadded * sizeof(float));
+-
+   // allocate device memory for time series mean sum reduction
+   timeSeriesMeanDeviceBuffer = device->newBuffer(sizeof(float), MTL::ResourceStorageModeShared);
+   if (!timeSeriesMeanDeviceBuffer) {
+@@ -312,6 +299,7 @@
+                sizeof(float));
+     return (RADPUL_METAL_MEM_ALLOC_DEVICE);
+   }
++  *(float *)timeSeriesMeanDeviceBuffer->contents() = 0.0f;
+   logMessage(debug, true, "Allocated time series mean reduction device memory: %i bytes\n",
+              sizeof(float));
+ 
+@@ -320,7 +308,9 @@
+ 
+ int run_resampling(DIfloatPtr input_dip, DIfloatPtr output_dip, const RESAMP_PARAMS *const params) {
+   MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
++  if (!deviceBuffer || !commandBuffer) return RADPUL_METAL_CMDQUEUE_CREATE;
+   MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
++  if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+ 
+   // output variables
+   unsigned int n_steps = 0;
+@@ -351,20 +341,15 @@
+   encoder->dispatchThreads(gridSize, threadgroupSize);
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+   encoder->release();
+-  commandBuffer->release();
+-
+-  logMessage(debug, true, "Metal TSM kernel execution successful...\n");
+ 
+   // compute modulated time series length
+ 
+   logMessage(debug, true,
+              "Executing modulated time series length Metal kernel (single work item)...\n");
+ 
+-  commandBuffer = queue->commandBuffer();
+   encoder = commandBuffer->computeCommandEncoder();
++  if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesLengthModulated);
+   encoder->setBytes(&params->nsamples_unpadded, sizeof(params->nsamples_unpadded), 0);
+   encoder->setBuffer(modTimeOffsetsDeviceBuffer, 0, 1);
+@@ -375,26 +360,19 @@
+   encoder->dispatchThreads(gridSize, threadgroupSize);
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+   encoder->release();
+-  commandBuffer->release();
+-
+-  logMessage(debug, true, "Metal TSLM kernel execution successful...\n");
+-  n_steps = *(unsigned int *)timeSeriesLengthDeviceBuffer->contents();
+-  logMessage(debug, true, "Modulated time series length: %u\n", n_steps);
+ 
+   // compute resampled time series (unpadded)
+ 
+-  commandBuffer = queue->commandBuffer();
+   encoder = commandBuffer->computeCommandEncoder();
++  if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesResampling);
+   encoder->setBuffer(originalTimeSeriesDeviceBuffer, 0, 0);
+   encoder->setBuffer(modTimeOffsetsDeviceBuffer, 0, 1);
+-  encoder->setBytes(&n_steps, sizeof(n_steps), 2);
+-  encoder->setBuffer(resampledTimeSeriesDeviceBuffer, 0, 3);
++  encoder->setBuffer(timeSeriesLengthDeviceBuffer, 0, 2);
++  encoder->setBuffer(deviceBuffer, 0, 3);
+ 
+-  gridSize = MTL::Size(2 * params->nsamples, 1, 1);
++  gridSize = MTL::Size(params->nsamples_unpadded, 1, 1);
+   threadGroupSize = pipelineTimeSeriesResampling->maxTotalThreadsPerThreadgroup();
+   if (threadGroupSize > gridSize.width) {
+     threadGroupSize = gridSize.width;
+@@ -406,12 +384,7 @@
+              gridSize.width);
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+   encoder->release();
+-  commandBuffer->release();
+-
+-  logMessage(debug, true, "Metal TSR kernel execution successful...\n");
+ 
+   // compute time series mean value
+ 
+@@ -422,13 +395,13 @@
+   NS::UInteger simdSize = pipelineTimeSeriesMeanReduction->threadExecutionWidth();
+   NS::UInteger simdGroups = threadGroupSize / simdSize;
+ 
+-  commandBuffer = queue->commandBuffer();
+   encoder = commandBuffer->computeCommandEncoder();
++  if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesMeanReduction);
+-  encoder->setBuffer(resampledTimeSeriesDeviceBuffer, 0, 0);
++  encoder->setBuffer(deviceBuffer, 0, 0);
+   encoder->setBuffer(timeSeriesMeanDeviceBuffer, 0, 1);
+   encoder->setBytes(&simdGroups, sizeof(NS::UInteger), 2);
+-  encoder->setThreadgroupMemoryLength(simdGroups, 0);
++  encoder->setThreadgroupMemoryLength((simdGroups * sizeof(float) + 15) & ~NS::UInteger(15), 0);
+ 
+   gridSize = MTL::Size(params->nsamples_unpadded, 1, 1);
+ 
+@@ -440,47 +413,23 @@
+   encoder->endEncoding();
+   commandBuffer->commit();
+   commandBuffer->waitUntilCompleted();
++  const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+   commandBuffer->release();
++  if (!completed) return RADPUL_METAL_CMDQUEUE_CREATE;
+ 
+   logMessage(debug, true, "Metal TSMR kernel execution successful...\n");
+ 
++  n_steps = *(unsigned int *)timeSeriesLengthDeviceBuffer->contents();
++  if (!n_steps || n_steps > params->nsamples_unpadded) return RADPUL_EVAL;
++
+   // store and reset mean device buffer to 0 (since kernel always adds to it!)
+   mean = *(float *)timeSeriesMeanDeviceBuffer->contents();
+   *((float *)timeSeriesMeanDeviceBuffer->contents()) = 0.0;
+   logMessage(debug, true, "The time series sum is: %f\n", mean);
+ 
+-  // compute actual mean
+-  mean /= n_steps;
+-  logMessage(debug, true, "The time series mean is: %e\n", mean);
+-
+-  // time series mean paddding
+-
+-  logMessage(debug, true, "Executing time series mean padding Metal kernel...\n");
+-
+-  commandBuffer = queue->commandBuffer();
+-  encoder = commandBuffer->computeCommandEncoder();
+-  encoder->setComputePipelineState(pipelineTimeSeriesPadding);
+-  encoder->setBuffer(resampledTimeSeriesDeviceBuffer, 0, 0);
+-  encoder->setBytes(&mean, sizeof(mean), 1);
+-  encoder->setBytes(&n_steps, sizeof(n_steps), 2);
+-
+-  gridSize = MTL::Size(params->nsamples, 1, 1);
+-  threadGroupSize = pipelineTimeSeriesPadding->maxTotalThreadsPerThreadgroup();
+-  if (threadGroupSize > gridSize.width) {
+-    threadGroupSize = gridSize.width;
+-  }
+-  threadgroupSize = MTL::Size(threadGroupSize, 1, 1);
+-  encoder->dispatchThreads(gridSize, threadgroupSize);
+-
+-  encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+-  encoder->release();
+-  commandBuffer->release();
+-
+-  logMessage(debug, true, "Metal TSP kernel execution successful...\n");
+-
++  // Keep the original CPU division. Encode padding alongside the FFT.
++  paddingMean = mean / n_steps;
+   return 0;
+ }
+ 
+@@ -490,7 +439,6 @@
+   cosLUTDeviceBuffer->release();
+   modTimeOffsetsDeviceBuffer->release();
+   timeSeriesLengthDeviceBuffer->release();
+-  resampledTimeSeriesDeviceBuffer->release();
+   timeSeriesMeanDeviceBuffer->release();
+ 
+   return 0;
+@@ -543,14 +491,8 @@
+   logMessage(debug, true, "Allocated periodogram device memory: %i bytes\n",
+              fft_size * sizeof(float));
+ 
+-  // allocate host memory for the periodogram
+-  output->host_ptr = (float *)calloc(fft_size, sizeof(float));
+-
+-  if (output->host_ptr == NULL) {
+-    logMessage(error, true, "Couldn't allocate %d bytes of memory for power spectrum.\n",
+-               fft_size * sizeof(float));
+-    return (RADPUL_EMEM);
+-  }
++  // CPU consumers finish before the next template reuses this shared buffer.
++  output->host_ptr = static_cast<float *>(powerspectrumDeviceBuffer->contents());
+ 
+   // finally: check memory footprint
+   // TODO: ensure this is always done in the final set_up_* function
+@@ -575,39 +517,30 @@
+             uint32_t nsamples,
+             unsigned int fft_size,
+             float norm_factor) {
+-  // transfer data from CPU to GPU
+-  // TODO: don't copy device->deivce!
+-  MTL::CommandBuffer *copyCommandBuffer = queue->commandBuffer();
+-  if (copyCommandBuffer == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+-  MTL::BlitCommandEncoder *blitCommandEncoder = copyCommandBuffer->blitCommandEncoder();
+-  if (blitCommandEncoder == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+-  blitCommandEncoder->copyFromBuffer(resampledTimeSeriesDeviceBuffer, 0, deviceBuffer, 0,
+-                                     bufferSize);
+-  blitCommandEncoder->endEncoding();
+-  copyCommandBuffer->commit();
+-  copyCommandBuffer->waitUntilCompleted();
+-  blitCommandEncoder->release();
+-  copyCommandBuffer->release();
+-
+-  // run FFT
+   MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
+-  if (commandBuffer == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
++  if (!commandBuffer) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
++  MTL::ComputeCommandEncoder *pad = commandBuffer->computeCommandEncoder();
++  if (!pad) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
++  pad->setComputePipelineState(pipelineTimeSeriesPadding);
++  pad->setBuffer(deviceBuffer, 0, 0);
++  pad->setBytes(&paddingMean, sizeof(paddingMean), 1);
++  pad->setBuffer(timeSeriesLengthDeviceBuffer, 0, 2);
++  NS::UInteger width = pipelineTimeSeriesPadding->maxTotalThreadsPerThreadgroup();
++  pad->dispatchThreads(MTL::Size(nsamples, 1, 1), MTL::Size(width, 1, 1));
++  pad->endEncoding();
++  pad->release();
++
+   launchParams.commandBuffer = commandBuffer;
+   MTL::ComputeCommandEncoder *commandEncoder = commandBuffer->computeCommandEncoder();
+   if (commandEncoder == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   launchParams.commandEncoder = commandEncoder;
+   VkFFTResult res = VkFFTAppend(&app, -1, &launchParams);
+   commandEncoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+   commandEncoder->release();
+-  commandBuffer->release();
+-
+-  // VkFFT has completed. Read its private buffer directly in the power spectrum kernel.
+-  logMessage(debug, true, "Executing powerspectrum Metal kernel...\n");
++  if (res != VKFFT_SUCCESS) return res;
+ 
+-  commandBuffer = queue->commandBuffer();
+   MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
++  if (!encoder) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   encoder->setComputePipelineState(pipelinePowerspectrum);
+   encoder->setBuffer(deviceBuffer, 0, 0);
+   encoder->setBuffer(powerspectrumDeviceBuffer, 0, 1);
+@@ -624,13 +557,13 @@
+   encoder->endEncoding();
+   commandBuffer->commit();
+   commandBuffer->waitUntilCompleted();
++  const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+   commandBuffer->release();
++  if (!completed) return RADPUL_METAL_CMDQUEUE_CREATE;
+ 
+   logMessage(debug, true, "Metal PS kernel execution successful...\n");
+ 
+-  memcpy(output.host_ptr, powerspectrumDeviceBuffer->contents(), fft_size * sizeof(float));
+-
+   // set DC power to 0
+   output.host_ptr[0] = 0.0f;
+ 
+@@ -641,7 +574,6 @@
+   deviceBuffer->release();
+   powerspectrumDeviceBuffer->release();
+   deleteVkFFT(&app);
+-  free(output.host_ptr);
+ 
+   return 0;
+ }
+diff -ru v1/metal/demod_binary_metal.metal v2/metal/demod_binary_metal.metal
+--- v1/metal/demod_binary_metal.metal	2026-12-20 01:05:17.450778819 +0100
++++ v2/metal/demod_binary_metal.metal	2026-12-20 01:05:50.771016980 +0100
+@@ -128,7 +128,8 @@
+ {
+   // load from global memory and sum up each SIMD group (simd_size samples)
+   // TODO: is this an efficient/coalesced load?
+-  group_sum[simd_group_id] = simd_sum(input[tid]);
++  float partial = simd_sum(input[tid]);
++  if (simd_lane_id == 0) group_sum[simd_group_id] = partial;
+ 
+   // wait for all SIMD sums in threadgroup
+   threadgroup_barrier(mem_flags::mem_threadgroup);

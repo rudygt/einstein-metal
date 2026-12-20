@@ -1,0 +1,29 @@
+--- a/demod_binary.c
++++ b/demod_binary.c
+@@ -29,6 +29,8 @@
+ // includes
+ #include "demod_binary.h"
+ 
++#include <chrono>
++#include <thread>
+ #include <errno.h>
+ #include <fftw3.h>
+ #include <gsl/gsl_cdf.h>
+@@ -1226,6 +1228,9 @@
+   dirty_page_count = 0;
+ 
+   while (template_counter < template_total_amount) {
++    // Limit sustained GPU duty without changing any template or accumulating
++    // catch-up work after slow iterations, BOINC checkpoints or a suspension.
++    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(32);
+     float P;     // orbital period of the binary in seconds
+     float Psi0;  // initial orbital phase
+     float tau;   // lighttravel time for projected binary semi-major axis
+@@ -1478,6 +1483,7 @@
+       break;
+     }
+ #endif
++    if (template_counter < template_total_amount) std::this_thread::sleep_until(earliestNext);
+   }  // end: loop over templates
+ 
+   // clean up

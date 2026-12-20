@@ -1,0 +1,378 @@
+{
+  "sha256": "807b2d2562d5b753d149b21d33a715ca84f1ec422a7e25f3c9ec6d886e188001",
+  "release20": "2c3cbef5dd277d5d4abe4d6034ad0eaa1dba7a31db73a32b1ff02bddca2db735",
+  "comparisons": {
+    "paceFull/0-adaptive vs stock": {
+      "templates": 6662,
+      "candidates": 100,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        2,
+        7,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.0001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "paceFull/0-adaptive vs repeat": {
+      "templates": 6662,
+      "candidates": 100,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        7,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.0001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "paceFull/0-adaptive vs releaseFull/0-release20": {
+      "templates": 6662,
+      "candidates": 100,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        9,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.0001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "paceFull/0-adaptive vs tuneFull/0-joined20tune": {
+      "templates": 6662,
+      "candidates": 100,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "paceSecond/0-adaptive vs secondary/stock": {
+      "templates": 128,
+      "candidates": 52,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "paceSecond/0-adaptive vs secondary/repeat": {
+      "templates": 128,
+      "candidates": 52,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/1-adaptive vs tunePair/0-joined20tune": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/1-adaptive vs pacePair/0-release20": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/1-adaptive vs pacePair/3-release20": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/2-adaptive vs tunePair/0-joined20tune": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/2-adaptive vs pacePair/0-release20": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "pacePair/2-adaptive vs pacePair/3-release20": {
+      "templates": 384,
+      "candidates": 33,
+      "changed": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "max_abs": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.0001",
+        "0.00001",
+        "0"
+      ],
+      "max_printed_units": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ]
+    }
+  }
+}

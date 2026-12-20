@@ -1,0 +1,12 @@
+diff -ru joined/demod_binary.c joined20/demod_binary.c
+--- joined/demod_binary.c	2026-12-20 09:41:25.820080816 +0100
++++ joined20/demod_binary.c	2026-12-20 09:41:25.827091419 +0100
+@@ -1238,7 +1238,7 @@
+     auto startCPU = bench::cpu();
+     // Limit sustained GPU duty without changing any template or accumulating
+     // catch-up work after slow iterations, BOINC checkpoints or a suspension.
+-    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(24);
++    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+     float P;     // orbital period of the binary in seconds
+     float Psi0;  // initial orbital phase
+     float tau;   // lighttravel time for projected binary semi-major axis

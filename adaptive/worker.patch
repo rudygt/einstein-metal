@@ -1,0 +1,285 @@
+diff -ur a/demod_binary.c b/demod_binary.c
+--- a/demod_binary.c	2026-12-20 11:47:15.016719679 +0100
++++ b/demod_binary.c	2026-12-20 11:48:38.414551737 +0100
+@@ -29,8 +29,7 @@
+ // includes
+ #include "demod_binary.h"
+ 
+-#include <chrono>
+-#include <thread>
++#include "adaptive.hpp"
+ #include <errno.h>
+ #include <fftw3.h>
+ #include <gsl/gsl_cdf.h>
+@@ -1227,10 +1226,9 @@
+ 
+   dirty_page_count = 0;
+ 
++  pacing::Pacer pacer;
+   while (template_counter < template_total_amount) {
+-    // Limit sustained GPU duty without changing any template or accumulating
+-    // catch-up work after slow iterations, BOINC checkpoints or a suspension.
+-    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
++    pacer.begin();
+     float P;     // orbital period of the binary in seconds
+     float Psi0;  // initial orbital phase
+     float tau;   // lighttravel time for projected binary semi-major axis
+@@ -1283,8 +1281,6 @@
+     logMessage(debug, true, "Entered critical section: CUDA/OpenCL/Metal template iteration\n");
+ #endif
+ 
+-    result = run_resampling(t_series_dd, t_series_resamp, &params);
+-    if (result != 0) return result;
+ 
+     /*---------------------------------
+       FFT AND POWERSPECTRUM COMPUTATION
+@@ -1327,7 +1323,7 @@
+ thrA[4] = 0.0;
+ #endif
+ 
+-    result = run_fft_harmonics(data_head.nsamples, fft_size, norm_factor, sumspec, dirty,
++    result = run_fft_harmonics(&params, data_head.nsamples, fft_size, norm_factor, sumspec, dirty,
+                                nr_dirty_pages, powerspectrum, window_2, fundamental_idx_hi,
+                                harmonic_idx_hi, thrA);
+     if (result != 0) return result;
+@@ -1484,7 +1480,7 @@
+       break;
+     }
+ #endif
+-    if (template_counter < template_total_amount) std::this_thread::sleep_until(earliestNext);
++    if (template_counter < template_total_amount) pacer.finish();
+   }  // end: loop over templates
+ 
+   // clean up
+diff -ur a/metal/demod_binary_metal.cpp b/metal/demod_binary_metal.cpp
+--- a/metal/demod_binary_metal.cpp	2026-12-20 11:47:14.172719677 +0100
++++ b/metal/demod_binary_metal.cpp	2026-12-20 11:48:38.416016509 +0100
+@@ -71,7 +71,7 @@
+ MTL::Buffer *cosLUTDeviceBuffer = NULL;
+ MTL::Buffer *modTimeOffsetsDeviceBuffer = NULL;
+ MTL::Buffer *timeSeriesLengthDeviceBuffer = NULL;
+-static float paddingMean = 0.0f;
++static MTL::ComputePipelineState *finalizeMean;
+ MTL::Buffer *timeSeriesMeanDeviceBuffer = NULL;
+ MTL::Buffer *deviceBuffer = NULL;
+ MTL::Buffer *powerspectrumDeviceBuffer = NULL;
+@@ -217,6 +217,13 @@
+     return RADPUL_METAL_PIPELINE_CREATE;
+   }
+ 
++  {
++    auto fn = library->newFunction(NS::String::string("finishMean", NS::UTF8StringEncoding));
++    if (!fn) return RADPUL_METAL_PIPELINE_CREATE;
++    finalizeMean = device->newComputePipelineState(fn, &details);
++    fn->release();
++    if (!finalizeMean) return RADPUL_METAL_PIPELINE_CREATE;
++  }
+   pipelineTimeSeriesPadding = device->newComputePipelineState(kernelTimeSeriesPadding, &details);
+   if (!pipelineTimeSeriesPadding) {
+     logMessage(error, true, "Couldn't create TSP compute pipeline!\n");
+@@ -295,7 +302,7 @@
+              sizeof(int));
+ 
+   // allocate device memory for time series mean sum reduction
+-  timeSeriesMeanDeviceBuffer = device->newBuffer(sizeof(float), MTL::ResourceStorageModeShared);
++  timeSeriesMeanDeviceBuffer = device->newBuffer(2*sizeof(float), MTL::ResourceStorageModeShared);
+   if (!timeSeriesMeanDeviceBuffer) {
+     logMessage(error, true,
+                "Error allocating modulated time series mean reduction device memory: %i bytes\n",
+@@ -304,21 +311,15 @@
+   }
+   *(float *)timeSeriesMeanDeviceBuffer->contents() = 0.0f;
+   logMessage(debug, true, "Allocated time series mean reduction device memory: %i bytes\n",
+-             sizeof(float));
++             2*sizeof(float));
+ 
+   return 0;
+ }
+ 
+-int run_resampling(DIfloatPtr input_dip, DIfloatPtr output_dip, const RESAMP_PARAMS *const params) {
+-  MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
+-  if (!deviceBuffer || !commandBuffer) return RADPUL_METAL_CMDQUEUE_CREATE;
++static int encode_resampling(MTL::CommandBuffer *commandBuffer, const RESAMP_PARAMS *params) {
+   MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
+   if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+ 
+-  // output variables
+-  unsigned int n_steps = 0;
+-  float mean = 0.0f;
+-
+   // compute time offsets
+ 
+   logMessage(debug, true, "Executing time series modulation OpenCL kernel %lu times...\n",
+@@ -414,25 +415,7 @@
+              threadGroupSize, pipelineTimeSeriesMeanReduction->threadExecutionWidth());
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
+-  const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+-  commandBuffer->release();
+-  if (!completed) return RADPUL_METAL_CMDQUEUE_CREATE;
+-
+-  logMessage(debug, true, "Metal TSMR kernel execution successful...\n");
+-
+-  n_steps = *(unsigned int *)timeSeriesLengthDeviceBuffer->contents();
+-  if (!n_steps || n_steps > params->nsamples_unpadded) return RADPUL_EVAL;
+-
+-  // store and reset mean device buffer to 0 (since kernel always adds to it!)
+-  mean = *(float *)timeSeriesMeanDeviceBuffer->contents();
+-  *((float *)timeSeriesMeanDeviceBuffer->contents()) = 0.0;
+-  logMessage(debug, true, "The time series sum is: %f\n", mean);
+-
+-  // Keep the original CPU division. Encode padding alongside the FFT.
+-  paddingMean = mean / n_steps;
+   return 0;
+ }
+ 
+@@ -442,6 +425,7 @@
+   cosLUTDeviceBuffer->release();
+   modTimeOffsetsDeviceBuffer->release();
+   timeSeriesLengthDeviceBuffer->release();
++  if (finalizeMean) { finalizeMean->release(); finalizeMean = nullptr; }
+   timeSeriesMeanDeviceBuffer->release();
+ 
+   return 0;
+@@ -455,6 +439,7 @@
+   configuration.device = device;
+   configuration.queue = queue;
+ 
++  if (nsamples == 12582912) configuration.coalescedMemory = 128;
+   VkFFTResult res = initializeVkFFT(&app, configuration);
+   if (res != VKFFT_SUCCESS) {
+     logMessage(error, true, "Couldn't initialize VkFFT! Error: %i\n", res);
+@@ -521,7 +506,7 @@
+   if (!pad) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   pad->setComputePipelineState(pipelineTimeSeriesPadding);
+   pad->setBuffer(deviceBuffer, 0, 0);
+-  pad->setBytes(&paddingMean, sizeof(paddingMean), 1);
++  pad->setBuffer(timeSeriesMeanDeviceBuffer, sizeof(float), 1);
+   pad->setBuffer(timeSeriesLengthDeviceBuffer, 0, 2);
+   NS::UInteger width = pipelineTimeSeriesPadding->maxTotalThreadsPerThreadgroup();
+   pad->dispatchThreads(MTL::Size(nsamples, 1, 1), MTL::Size(width, 1, 1));
+@@ -600,7 +585,25 @@
+   return 0;
+ }
+ 
+-int run_fft_harmonics(uint32_t nsamples, unsigned fft_size, float norm_factor,
++static int finishTemplate(MTL::CommandBuffer *cmd, const RESAMP_PARAMS *params) {
++  cmd->commit();
++  cmd->waitUntilCompleted();
++  if (cmd->status() != MTL::CommandBufferStatusCompleted) return RADPUL_METAL_CMDQUEUE_CREATE;
++  {
++    const unsigned n = *static_cast<unsigned *>(timeSeriesLengthDeviceBuffer->contents());
++    if (!n || n > params->nsamples_unpadded) return RADPUL_EVAL;
++    // The host division checks the GPU mean after completion. It never feeds the FFT.
++    const auto values = static_cast<const float *>(timeSeriesMeanDeviceBuffer->contents());
++    const float ref = values[0] / n;
++    if (memcmp(&ref, &values[1], sizeof(float))) {
++      logMessage(error, true, "GPU padding mean mismatch: %a vs CPU %a\n", values[1], ref);
++      return RADPUL_EVAL;
++    }
++  }
++  return 0;
++}
++
++int run_fft_harmonics(const RESAMP_PARAMS *params, uint32_t nsamples, unsigned fft_size, float norm_factor,
+                       float **sumspec, int32_t **dirty, unsigned nPages,
+                       DIfloatPtr power, unsigned first, unsigned fundamental,
+                       unsigned harmonic, float *thresholds) {
+@@ -612,6 +615,20 @@
+   sumspec[0] = power.host_ptr;
+   auto cmd = queue->commandBuffer();
+   if (!cmd) return RADPUL_METAL_CMDQUEUE_CREATE;
++  {
++    // All reads from the preceding template completed at its single wait.
++    *static_cast<float *>(timeSeriesMeanDeviceBuffer->contents()) = 0.0f;
++    int err = encode_resampling(cmd, params);
++    if (err) { cmd->release(); return err; }
++    auto reduce = cmd->computeCommandEncoder();
++    if (!reduce) { cmd->release(); return RADPUL_METAL_CMDQUEUE_CREATE; }
++    reduce->setComputePipelineState(finalizeMean);
++    reduce->setBuffer(timeSeriesMeanDeviceBuffer, 0, 0);
++    reduce->setBuffer(timeSeriesLengthDeviceBuffer, 0, 1);
++    reduce->dispatchThreads(MTL::Size(1,1,1), MTL::Size(1,1,1));
++    reduce->endEncoding();
++    reduce->release();
++  }
+   int rc = encode_fft(cmd, nsamples, bins, norm_factor);
+   if (rc) { cmd->release(); return rc; }
+   auto clear = cmd->blitCommandEncoder();
+@@ -621,11 +638,9 @@
+   clear->endEncoding();
+   clear->release();
+   if (first >= harmonic) {
+-    cmd->commit();
+-    cmd->waitUntilCompleted();
+-    bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
++    rc = finishTemplate(cmd, params);
+     cmd->release();
+-    return ok ? 0 : RADPUL_METAL_CMDQUEUE_CREATE;
++    return rc;
+   }
+   auto enc = cmd->computeCommandEncoder();
+   if (!enc) { cmd->release(); return RADPUL_METAL_CMDQUEUE_CREATE; }
+@@ -638,12 +653,10 @@
+   enc->setBytes(thresholds, 5*sizeof(float), 4);
+   enc->dispatchThreads(MTL::Size(harmonic-first, 1, 1), MTL::Size(256, 1, 1));
+   enc->endEncoding();
+-  cmd->commit();
+-  cmd->waitUntilCompleted();
+-  bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
++  rc = finishTemplate(cmd, params);
+   enc->release();
+   cmd->release();
+-  if (!ok) return RADPUL_METAL_CMDQUEUE_CREATE;
++  if (rc) return rc;
+ 
+ #ifdef ERP_VARIANT_check
+   // Feed the CPU implementation exactly the same spectrum, including its DC bin.
+diff -ur a/metal/demod_binary_metal.h b/metal/demod_binary_metal.h
+--- a/metal/demod_binary_metal.h	2026-12-20 11:47:14.448719678 +0100
++++ b/metal/demod_binary_metal.h	2026-12-20 11:48:38.415720372 +0100
+@@ -37,14 +37,13 @@
+                              const RESAMP_PARAMS *const params,
+                              float *sinLUTsamples,
+                              float *cosLUTsamples);
+-extern int run_resampling(DIfloatPtr input, DIfloatPtr output, const RESAMP_PARAMS *const params);
+ extern int tear_down_resampling(DIfloatPtr output);
+ 
+ extern int set_up_fft(DIfloatPtr input,
+                       DIfloatPtr *output,
+                       uint32_t nsamples,
+                       unsigned int fft_size);
+-extern int run_fft_harmonics(uint32_t nsamples, unsigned fft_size, float norm_factor,
++extern int run_fft_harmonics(const RESAMP_PARAMS *params, uint32_t nsamples, unsigned fft_size, float norm_factor,
+                       float **sumspec, int32_t **dirty, unsigned nPages,
+                       DIfloatPtr power, unsigned first, unsigned fundamental,
+                       unsigned harmonic, float *thresholds);
+diff -ur a/metal/demod_binary_metal.metal b/metal/demod_binary_metal.metal
+--- a/metal/demod_binary_metal.metal	2026-12-20 11:47:14.724719679 +0100
++++ b/metal/demod_binary_metal.metal	2026-12-20 11:48:38.415246235 +0100
+@@ -87,7 +87,7 @@
+   /* TODO: avoid global memory reads!!! */
+   /* nearest_idx (see resampling kernel) must not exceed n_unpadded - 1, so go back as far as needed
+    * to ensure that */
+-  while (n_steps - del_t[n_steps] >= nsamples_unpadded - 1) {
++  while (n_steps && n_steps - del_t[n_steps] >= nsamples_unpadded - 1) {
+     n_steps--;
+   }
+ 
+@@ -144,6 +144,13 @@
+   if (lid == 0) atomic_fetch_add_explicit(output, value, memory_order_relaxed);
+ }
+ 
++// Keep the sum available for a bitwise CPU check after the whole template.
++kernel void finishMean(device float *values [[buffer(0)]],
++                       const device uint &length [[buffer(1)]])
++{
++  values[1] = length ? values[0] / float(length) : 0.0f;
++}
++
+ kernel void kernelTimeSeriesPadding(device float *buffer [[buffer(0)]],
+                                     const device float &mean [[buffer(1)]],
+                                     const device uint &offset [[buffer(2)]],

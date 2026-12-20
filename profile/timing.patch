@@ -1,0 +1,212 @@
+diff -ru base/demod_binary.c trace/demod_binary.c
+--- base/demod_binary.c	2026-12-20 01:14:42.000000000 +0100
++++ trace/demod_binary.c	2026-12-20 09:37:29.231363212 +0100
+@@ -30,6 +30,7 @@
+ #include "demod_binary.h"
+ 
+ #include <chrono>
++#include "timing.hpp"
+ #include <thread>
+ #include <errno.h>
+ #include <fftw3.h>
+@@ -130,6 +131,7 @@
+ +    start main program       +
+ +++++++++++++++++++++++++++++*/
+ int MAIN(int argc, char *argv[]) {
++  bench::enter = bench::ms();
+   // structs
+   User_Variables uvar;                // parameters specified in the command line
+   DD_Header data_head;                // header of the dedispersed time series
+@@ -1227,7 +1229,13 @@
+ 
+   dirty_page_count = 0;
+ 
++  bench::rows.reserve(template_total_amount);
++  bench::startCounters();
++  bench::setup = bench::ms();
+   while (template_counter < template_total_amount) {
++    bench::r = {};
++    bench::tick(0);
++    auto startCPU = bench::cpu();
+     // Limit sustained GPU duty without changing any template or accumulating
+     // catch-up work after slow iterations, BOINC checkpoints or a suspension.
+     const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(32);
+@@ -1283,9 +1291,11 @@
+     logMessage(debug, true, "Entered critical section: CUDA/OpenCL/Metal template iteration\n");
+ #endif
+ 
++    bench::tick(1);
+     result = run_resampling(t_series_dd, t_series_resamp, &params);
+     if (result != 0) return result;
+ 
++    bench::tick(2);
+     /*---------------------------------
+       FFT AND POWERSPECTRUM COMPUTATION
+       ---------------------------------*/
+@@ -1297,6 +1307,7 @@
+     result = run_fft(t_series_resamp, powerspectrum, data_head.nsamples, fft_size, norm_factor);
+     if (result != 0) return result;
+ 
++    bench::tick(3);
+     /*---------------------------------------------
+       HARMONIC SUMMING AND CANDIDATE IDENTIFICATION
+       ---------------------------------------------*/
+@@ -1327,6 +1338,7 @@
+ thrA[4] = 0.0;
+ #endif
+ 
++    bench::tick(4);
+     result = run_harmonic_summing(sumspec, dirty, nr_dirty_pages, powerspectrum, window_2,
+                                   fundamental_idx_hi, harmonic_idx_hi, thrA);
+     if (result != 0) return result;
+@@ -1336,6 +1348,7 @@
+     logMessage(debug, true, "Left critical section: CUDA/OpenCL/Metal template iteration\n");
+ #endif
+ 
++    bench::tick(5);
+     // allocate memory for downsampled power spectrum
+     binned_spectrum = (unsigned char *)calloc(N_BINS_SS, sizeof(unsigned char));
+     if (binned_spectrum == NULL) {
+@@ -1453,6 +1466,7 @@
+     // clean up
+     free(binned_spectrum);
+ 
++    bench::tick(6);
+     template_counter++;
+     cp_head.n_template = template_counter;
+ 
+@@ -1483,8 +1497,16 @@
+       break;
+     }
+ #endif
++    bench::tick(7);
++    bench::collectCounters();
++    bench::tick(8);
+     if (template_counter < template_total_amount) std::this_thread::sleep_until(earliestNext);
++    bench::tick(9);
++    bench::r.cpu_ms = bench::cpu() - startCPU;
++    bench::rows.push_back(bench::r);
+   }  // end: loop over templates
++  bench::loop_end = bench::ms();
++  bench::finishCounters();
+ 
+   // clean up
+   free(t_series_dd.host_ptr);
+@@ -1725,6 +1747,7 @@
+              dirty_page_count, 1 << LOG_PS_PAGE_SIZE, fundamental_idx_hi - window_2);
+   logMessage(info, true, "Data processing finished successfully!\n");
+ 
++  bench::save();
+   return (0);
+ 
+ }  // end: MAIN()
+diff -ru base/metal/demod_binary_metal.cpp trace/metal/demod_binary_metal.cpp
+--- base/metal/demod_binary_metal.cpp	2026-12-20 01:14:43.000000000 +0100
++++ trace/metal/demod_binary_metal.cpp	2026-12-20 09:37:29.231759542 +0100
+@@ -309,10 +309,12 @@
+   return 0;
+ }
+ 
++#include "../gpu.hpp"
++
+ int run_resampling(DIfloatPtr input_dip, DIfloatPtr output_dip, const RESAMP_PARAMS *const params) {
+   MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
+   if (!deviceBuffer || !commandBuffer) return RADPUL_METAL_CMDQUEUE_CREATE;
+-  MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
++  MTL::ComputeCommandEncoder *encoder = bench::encoderFor(commandBuffer, 0);
+   if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+ 
+   // output variables
+@@ -351,7 +353,7 @@
+   logMessage(debug, true,
+              "Executing modulated time series length Metal kernel (single work item)...\n");
+ 
+-  encoder = commandBuffer->computeCommandEncoder();
++  encoder = bench::encoderFor(commandBuffer, 1);
+   if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesLengthModulated);
+   encoder->setBytes(&params->nsamples_unpadded, sizeof(params->nsamples_unpadded), 0);
+@@ -367,7 +369,7 @@
+ 
+   // compute resampled time series (unpadded)
+ 
+-  encoder = commandBuffer->computeCommandEncoder();
++  encoder = bench::encoderFor(commandBuffer, 2);
+   if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesResampling);
+   encoder->setBuffer(originalTimeSeriesDeviceBuffer, 0, 0);
+@@ -398,7 +400,7 @@
+   NS::UInteger simdSize = pipelineTimeSeriesMeanReduction->threadExecutionWidth();
+   NS::UInteger simdGroups = threadGroupSize / simdSize;
+ 
+-  encoder = commandBuffer->computeCommandEncoder();
++  encoder = bench::encoderFor(commandBuffer, 3);
+   if (!encoder) return RADPUL_METAL_CMDQUEUE_CREATE;
+   encoder->setComputePipelineState(pipelineTimeSeriesMeanReduction);
+   encoder->setBuffer(deviceBuffer, 0, 0);
+@@ -414,8 +416,7 @@
+              threadGroupSize, pipelineTimeSeriesMeanReduction->threadExecutionWidth());
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
++  bench::submit(commandBuffer, 0);
+   const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+   commandBuffer->release();
+@@ -522,7 +523,7 @@
+             float norm_factor) {
+   MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
+   if (!commandBuffer) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+-  MTL::ComputeCommandEncoder *pad = commandBuffer->computeCommandEncoder();
++  MTL::ComputeCommandEncoder *pad = bench::encoderFor(commandBuffer, 4);
+   if (!pad) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   pad->setComputePipelineState(pipelineTimeSeriesPadding);
+   pad->setBuffer(deviceBuffer, 0, 0);
+@@ -534,7 +535,7 @@
+   pad->release();
+ 
+   launchParams.commandBuffer = commandBuffer;
+-  MTL::ComputeCommandEncoder *commandEncoder = commandBuffer->computeCommandEncoder();
++  MTL::ComputeCommandEncoder *commandEncoder = bench::encoderFor(commandBuffer, 5);
+   if (commandEncoder == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   launchParams.commandEncoder = commandEncoder;
+   VkFFTResult res = VkFFTAppend(&app, -1, &launchParams);
+@@ -542,7 +543,7 @@
+   commandEncoder->release();
+   if (res != VKFFT_SUCCESS) return res;
+ 
+-  MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
++  MTL::ComputeCommandEncoder *encoder = bench::encoderFor(commandBuffer, 6);
+   if (!encoder) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   encoder->setComputePipelineState(pipelinePowerspectrum);
+   encoder->setBuffer(deviceBuffer, 0, 0);
+@@ -558,8 +559,7 @@
+   encoder->dispatchThreads(gridSize, threadgroupSize);
+ 
+   encoder->endEncoding();
+-  commandBuffer->commit();
+-  commandBuffer->waitUntilCompleted();
++  bench::submit(commandBuffer, 1);
+   const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+   commandBuffer->release();
+@@ -633,7 +633,7 @@
+   clear->fillBuffer(pages, NS::Range::Make(0, pages->length()), 0);
+   clear->endEncoding();
+   clear->release();
+-  auto enc = cmd->computeCommandEncoder();
++  auto enc = bench::encoderFor(cmd, 7);
+   if (!enc) return RADPUL_METAL_CMDQUEUE_CREATE;
+   const unsigned bounds[] = {first, fundamental, nPages, LOG_PS_PAGE_SIZE};
+   enc->setComputePipelineState(sumPipeline);
+@@ -644,8 +644,7 @@
+   enc->setBytes(thresholds, 5*sizeof(float), 4);
+   enc->dispatchThreads(MTL::Size(harmonic-first, 1, 1), MTL::Size(256, 1, 1));
+   enc->endEncoding();
+-  cmd->commit();
+-  cmd->waitUntilCompleted();
++  bench::submit(cmd, 2);
+   bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
+   enc->release();
+   cmd->release();

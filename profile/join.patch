@@ -1,0 +1,166 @@
+diff -ru trace24/demod_binary.c joined/demod_binary.c
+--- trace24/demod_binary.c	2026-12-20 09:39:34.102214359 +0100
++++ joined/demod_binary.c	2026-12-20 09:41:25.820080816 +0100
+@@ -1304,8 +1304,8 @@
+     logMessage(debug, true, "Computing powerspectrum.\n");
+     norm_factor = 1.0 / data_head.nsamples;  // normalization factor
+ 
+-    result = run_fft(t_series_resamp, powerspectrum, data_head.nsamples, fft_size, norm_factor);
+-    if (result != 0) return result;
++    // Encode the FFT after the thresholds are available. They depend on the
++    // previous candidate list and the FFT length, never on this template's FFT.
+ 
+     bench::tick(3);
+     /*---------------------------------------------
+@@ -1339,8 +1339,9 @@
+ #endif
+ 
+     bench::tick(4);
+-    result = run_harmonic_summing(sumspec, dirty, nr_dirty_pages, powerspectrum, window_2,
+-                                  fundamental_idx_hi, harmonic_idx_hi, thrA);
++    result = run_fft_harmonics(data_head.nsamples, fft_size, norm_factor, sumspec, dirty,
++                               nr_dirty_pages, powerspectrum, window_2, fundamental_idx_hi,
++                               harmonic_idx_hi, thrA);
+     if (result != 0) return result;
+ 
+ #if defined(BOINCIFIED) && (defined(USE_CUDA) || defined(USE_OPENCL) || defined(USE_METAL))
+diff -ru trace24/metal/demod_binary_metal.cpp joined/metal/demod_binary_metal.cpp
+--- trace24/metal/demod_binary_metal.cpp	2026-12-20 09:39:34.100637515 +0100
++++ joined/metal/demod_binary_metal.cpp	2026-12-20 09:41:25.820621569 +0100
+@@ -516,13 +516,8 @@
+   return 0;
+ }
+ 
+-int run_fft(DIfloatPtr input,
+-            DIfloatPtr output,
+-            uint32_t nsamples,
+-            unsigned int fft_size,
+-            float norm_factor) {
+-  MTL::CommandBuffer *commandBuffer = queue->commandBuffer();
+-  if (!commandBuffer) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
++static int encode_fft(MTL::CommandBuffer *commandBuffer, uint32_t nsamples,
++                      unsigned bins, float norm_factor) {
+   MTL::ComputeCommandEncoder *pad = bench::encoderFor(commandBuffer, 4);
+   if (!pad) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+   pad->setComputePipelineState(pipelineTimeSeriesPadding);
+@@ -550,7 +545,7 @@
+   encoder->setBuffer(powerspectrumDeviceBuffer, 0, 1);
+   encoder->setBytes(&norm_factor, sizeof(norm_factor), 2);
+ 
+-  MTL::Size gridSize = MTL::Size(fft_size, 1, 1);
++  MTL::Size gridSize = MTL::Size(bins, 1, 1);
+   NS::UInteger threadGroupSize = pipelinePowerspectrum->maxTotalThreadsPerThreadgroup();
+   if (threadGroupSize > gridSize.width) {
+     threadGroupSize = gridSize.width;
+@@ -559,17 +554,7 @@
+   encoder->dispatchThreads(gridSize, threadgroupSize);
+ 
+   encoder->endEncoding();
+-  bench::submit(commandBuffer, 1);
+-  const bool completed = commandBuffer->status() == MTL::CommandBufferStatusCompleted;
+   encoder->release();
+-  commandBuffer->release();
+-  if (!completed) return RADPUL_METAL_CMDQUEUE_CREATE;
+-
+-  logMessage(debug, true, "Metal PS kernel execution successful...\n");
+-
+-  // set DC power to 0
+-  output.host_ptr[0] = 0.0f;
+-
+   return 0;
+ }
+ 
+@@ -616,25 +601,34 @@
+   return 0;
+ }
+ 
+-int run_harmonic_summing(float **sumspec, int32_t **dirty, unsigned nPages,
+-                         DIfloatPtr power, unsigned first, unsigned fundamental,
+-                         unsigned harmonic, float *thresholds) {
++int run_fft_harmonics(uint32_t nsamples, unsigned fft_size, float norm_factor,
++                      float **sumspec, int32_t **dirty, unsigned nPages,
++                      DIfloatPtr power, unsigned first, unsigned fundamental,
++                      unsigned harmonic, float *thresholds) {
++  // All consumers access [0, max(fundamental, harmonic)). The other bins
++  // are intentionally left unwritten. The transform itself remains full size.
++  const unsigned bins = harmonic > fundamental ? harmonic : fundamental;
++  if (!bins || bins > fft_size || bins > powerspectrumDeviceBuffer->length()/sizeof(float))
++    return RADPUL_EVAL;
+   sumspec[0] = power.host_ptr;
+-  if (first >= harmonic) {
+-    memset(planes->contents(), 0, planes->length());
+-    memset(pages->contents(), 0, pages->length());
+-    return 0;
+-  }
+   auto cmd = queue->commandBuffer();
+   if (!cmd) return RADPUL_METAL_CMDQUEUE_CREATE;
++  int rc = encode_fft(cmd, nsamples, bins, norm_factor);
++  if (rc) { cmd->release(); return rc; }
+   auto clear = cmd->blitCommandEncoder();
+-  if (!clear) return RADPUL_METAL_CMDQUEUE_CREATE;
++  if (!clear) { cmd->release(); return RADPUL_METAL_CMDQUEUE_CREATE; }
+   clear->fillBuffer(planes, NS::Range::Make(0, planes->length()), 0);
+   clear->fillBuffer(pages, NS::Range::Make(0, pages->length()), 0);
+   clear->endEncoding();
+   clear->release();
++  if (first >= harmonic) {
++    bench::submit(cmd, 1);
++    bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
++    cmd->release();
++    return ok ? 0 : RADPUL_METAL_CMDQUEUE_CREATE;
++  }
+   auto enc = bench::encoderFor(cmd, 7);
+-  if (!enc) return RADPUL_METAL_CMDQUEUE_CREATE;
++  if (!enc) { cmd->release(); return RADPUL_METAL_CMDQUEUE_CREATE; }
+   const unsigned bounds[] = {first, fundamental, nPages, LOG_PS_PAGE_SIZE};
+   enc->setComputePipelineState(sumPipeline);
+   enc->setBuffer(powerspectrumDeviceBuffer, 0, 0);
+@@ -644,7 +638,7 @@
+   enc->setBytes(thresholds, 5*sizeof(float), 4);
+   enc->dispatchThreads(MTL::Size(harmonic-first, 1, 1), MTL::Size(256, 1, 1));
+   enc->endEncoding();
+-  bench::submit(cmd, 2);
++  bench::submit(cmd, 1);
+   bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
+   enc->release();
+   cmd->release();
+diff -ru trace24/metal/demod_binary_metal.h joined/metal/demod_binary_metal.h
+--- trace24/metal/demod_binary_metal.h	2026-12-20 09:41:25.796708372 +0100
++++ joined/metal/demod_binary_metal.h	2026-12-20 09:41:25.820388274 +0100
+@@ -44,11 +44,10 @@
+                       DIfloatPtr *output,
+                       uint32_t nsamples,
+                       unsigned int fft_size);
+-extern int run_fft(DIfloatPtr input,
+-                   DIfloatPtr output,
+-                   uint32_t nsamples,
+-                   unsigned int fft_size,
+-                   float norm_factor);
++extern int run_fft_harmonics(uint32_t nsamples, unsigned fft_size, float norm_factor,
++                      float **sumspec, int32_t **dirty, unsigned nPages,
++                      DIfloatPtr power, unsigned first, unsigned fundamental,
++                      unsigned harmonic, float *thresholds);
+ extern int tear_down_fft(DIfloatPtr output);
+ 
+ extern int shutdown_metal();
+diff -ru trace24/metal/demod_binary_metal.metal joined/metal/demod_binary_metal.metal
+--- trace24/metal/demod_binary_metal.metal	2026-12-20 09:39:34.100684726 +0100
++++ joined/metal/demod_binary_metal.metal	2026-12-20 09:41:25.820709182 +0100
+@@ -155,13 +155,14 @@
+   }
+ }
+ 
+-kernel void kernelPowerspectrum(device const float *input [[buffer(0)]],
++kernel void kernelPowerspectrum(device const float2 *input [[buffer(0)]],
+                                 device float *output [[buffer(1)]],
+                                 device const float &norm_factor [[buffer(2)]],
+                                 uint index [[thread_position_in_grid]])
+ {
+-  // computer power spectrum
+-  output[index] = norm_factor * (pow(input[index + index], 2) + pow(input[index + index + 1], 2));
++  // Clear DC here so the next encoder can consume the spectrum immediately.
++  float2 z = input[index];
++  output[index] = index == 0 ? 0.0f : norm_factor * (pow(z.x, 2) + pow(z.y, 2));
+ }
+ 
+ // One lane per highest-frequency bin. Match hs_common.c's rounded indices,

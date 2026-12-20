@@ -1,0 +1,12 @@
+diff -ru trace/demod_binary.c trace24/demod_binary.c
+--- trace/demod_binary.c	2026-12-20 09:37:29.231363212 +0100
++++ trace24/demod_binary.c	2026-12-20 09:39:34.102214359 +0100
+@@ -1238,7 +1238,7 @@
+     auto startCPU = bench::cpu();
+     // Limit sustained GPU duty without changing any template or accumulating
+     // catch-up work after slow iterations, BOINC checkpoints or a suspension.
+-    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(32);
++    const auto earliestNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(24);
+     float P;     // orbital period of the binary in seconds
+     float Psi0;  // initial orbital phase
+     float tau;   // lighttravel time for projected binary semi-major axis

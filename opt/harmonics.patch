@@ -1,0 +1,150 @@
+diff -ru v2/metal/demod_binary_metal.cpp v3/metal/demod_binary_metal.cpp
+--- v2/metal/demod_binary_metal.cpp	2026-12-20 01:05:50.770631712 +0100
++++ v3/metal/demod_binary_metal.cpp	2026-12-20 01:07:57.154395718 +0100
+@@ -582,3 +582,99 @@
+   logMessage(info, true, "Metal shutdown complete!\n");
+   return 0;
+ }
++
++#include "../demod_binary_hs_cpu.h"
++#include "../hs_common.h"
++#ifdef ERP_VARIANT_check
++#include <vector>
++#endif
++
++static MTL::Buffer *planes = nullptr, *pages = nullptr;
++static MTL::ComputePipelineState *sumPipeline = nullptr;
++
++int set_up_harmonic_summing(float **sumspec, int32_t **dirty, unsigned *nPages,
++                            unsigned fundamental, unsigned harmonic) {
++  if (!fundamental || harmonic > powerspectrumDeviceBuffer->length()/sizeof(float))
++    return RADPUL_EVAL;
++  *nPages = (fundamental >> LOG_PS_PAGE_SIZE) + 1;
++  auto fn = library->newFunction(NS::String::string("kernelHarmonics", NS::UTF8StringEncoding));
++  if (!fn) return RADPUL_METAL_KERNEL_CREATE;
++  NS::Error *errorInfo = nullptr;
++  sumPipeline = device->newComputePipelineState(fn, &errorInfo);
++  fn->release();
++  if (!sumPipeline) return RADPUL_METAL_PIPELINE_CREATE;
++  planes = device->newBuffer(4 * sizeof(float) * fundamental, MTL::ResourceStorageModeShared);
++  pages = device->newBuffer(5 * sizeof(int32_t) * *nPages, MTL::ResourceStorageModeShared);
++  if (!planes || !pages) return RADPUL_METAL_MEM_ALLOC_DEVICE;
++  for (unsigned k = 0; k < 5; ++k) {
++    if (k) sumspec[k] = static_cast<float *>(planes->contents()) + (k-1)*fundamental;
++    dirty[k] = static_cast<int32_t *>(pages->contents()) + k * *nPages;
++  }
++  return 0;
++}
++
++int run_harmonic_summing(float **sumspec, int32_t **dirty, unsigned nPages,
++                         DIfloatPtr power, unsigned first, unsigned fundamental,
++                         unsigned harmonic, float *thresholds) {
++  sumspec[0] = power.host_ptr;
++  if (first >= harmonic) {
++    memset(planes->contents(), 0, planes->length());
++    memset(pages->contents(), 0, pages->length());
++    return 0;
++  }
++  auto cmd = queue->commandBuffer();
++  if (!cmd) return RADPUL_METAL_CMDQUEUE_CREATE;
++  auto clear = cmd->blitCommandEncoder();
++  if (!clear) return RADPUL_METAL_CMDQUEUE_CREATE;
++  clear->fillBuffer(planes, NS::Range::Make(0, planes->length()), 0);
++  clear->fillBuffer(pages, NS::Range::Make(0, pages->length()), 0);
++  clear->endEncoding();
++  clear->release();
++  auto enc = cmd->computeCommandEncoder();
++  if (!enc) return RADPUL_METAL_CMDQUEUE_CREATE;
++  const unsigned bounds[] = {first, fundamental, nPages, LOG_PS_PAGE_SIZE};
++  enc->setComputePipelineState(sumPipeline);
++  enc->setBuffer(powerspectrumDeviceBuffer, 0, 0);
++  enc->setBuffer(planes, 0, 1);
++  enc->setBuffer(pages, 0, 2);
++  enc->setBytes(bounds, sizeof(bounds), 3);
++  enc->setBytes(thresholds, 5*sizeof(float), 4);
++  enc->dispatchThreads(MTL::Size(harmonic-first, 1, 1), MTL::Size(256, 1, 1));
++  enc->endEncoding();
++  cmd->commit();
++  cmd->waitUntilCompleted();
++  bool ok = cmd->status() == MTL::CommandBufferStatusCompleted;
++  enc->release();
++  cmd->release();
++  if (!ok) return RADPUL_METAL_CMDQUEUE_CREATE;
++
++#ifdef ERP_VARIANT_check
++  // Feed the CPU implementation exactly the same spectrum, including its DC bin.
++  std::vector<float> oracle(4 * fundamental, 0);
++  std::vector<int32_t> flags(5 * nPages, 0);
++  float *ref[5] = {power.host_ptr};
++  int32_t *marks[5];
++  for (unsigned k=0; k<5; ++k) {
++    if (k) ref[k] = oracle.data() + (k-1)*fundamental;
++    marks[k] = flags.data() + k*nPages;
++  }
++  int result = harmonic_summing(ref, marks, power.host_ptr, first, fundamental, harmonic, thresholds);
++  if (result || memcmp(oracle.data(), planes->contents(), planes->length()) ||
++      memcmp(flags.data(), pages->contents(), pages->length())) {
++    logMessage(error, true, "Metal harmonic sums or page flags differ from CPU.\n");
++    return RADPUL_EVAL;
++  }
++  static unsigned checked = 0;
++  if ((++checked % 128) == 0)
++    logMessage(info, true, "Exact CPU comparison passed for %u templates (%u bins, %u pages each).\n",
++               checked, 4*fundamental, 5*nPages);
++#endif
++  return 0;
++}
++
++int tear_down_harmonic_summing(float **sumspec, int32_t **dirty) {
++  sumPipeline->release();
++  pages->release();
++  planes->release();
++  return 0;
++}
+diff -ru v2/metal/demod_binary_metal.metal v3/metal/demod_binary_metal.metal
+--- v2/metal/demod_binary_metal.metal	2026-12-20 01:05:50.771016980 +0100
++++ v3/metal/demod_binary_metal.metal	2026-12-20 01:07:57.152309133 +0100
+@@ -163,3 +163,43 @@
+   // computer power spectrum
+   output[index] = norm_factor * (pow(input[index + index], 2) + pow(input[index + index + 1], 2));
+ }
++
++// One lane per highest-frequency bin. Match hs_common.c's rounded indices,
++// addition order and first-bin value for entries below the threshold.
++inline void recordHarmonic(uint i, uint k, float sum,
++                           device atomic_uint *planes, device atomic_uint *dirty,
++                           constant uint *bounds, constant float *thresholds) {
++  uint divisor = 1u << k;
++  uint rounded = i + divisor / 2;
++  uint j = rounded >> k;
++  if (j >= bounds[1]) return;
++  bool hit = sum > thresholds[k];
++  if (hit) {
++    atomic_store_explicit(dirty + k * bounds[2] + (j >> bounds[3]), 1u, memory_order_relaxed);
++  }
++  if (k && (hit || i == bounds[0] || (rounded & (divisor - 1)) == 0)) {
++    // All powers are nonnegative, so their IEEE-754 bit patterns sort as uint.
++    atomic_fetch_max_explicit(planes + (k - 1) * bounds[1] + j, as_type<uint>(sum),
++                              memory_order_relaxed);
++  }
++}
++
++kernel void kernelHarmonics(device const float *p [[buffer(0)]],
++                            device atomic_uint *planes [[buffer(1)]],
++                            device atomic_uint *dirty [[buffer(2)]],
++                            constant uint *bounds [[buffer(3)]],
++                            constant float *thresholds [[buffer(4)]],
++                            uint tid [[thread_position_in_grid]]) {
++  uint i = tid + bounds[0];
++  float sum = p[i];
++  recordHarmonic(i, 0, sum, planes, dirty, bounds, thresholds);
++  sum += p[(8*i+8)>>4];
++  recordHarmonic(i, 1, sum, planes, dirty, bounds, thresholds);
++  sum += p[(12*i+8)>>4] + p[(4*i+8)>>4];
++  recordHarmonic(i, 2, sum, planes, dirty, bounds, thresholds);
++  sum += p[(14*i+8)>>4] + p[(10*i+8)>>4] + p[(6*i+8)>>4] + p[(2*i+8)>>4];
++  recordHarmonic(i, 3, sum, planes, dirty, bounds, thresholds);
++  sum += p[(15*i+8)>>4] + p[(13*i+8)>>4] + p[(11*i+8)>>4] + p[(9*i+8)>>4]
++       + p[(7*i+8)>>4] + p[(5*i+8)>>4] + p[(3*i+8)>>4] + p[(i+8)>>4];
++  recordHarmonic(i, 4, sum, planes, dirty, bounds, thresholds);
++}

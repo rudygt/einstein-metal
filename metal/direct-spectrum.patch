@@ -1,0 +1,41 @@
+--- a/src/metal/demod_binary_metal.cpp
++++ b/src/metal/demod_binary_metal.cpp
+@@ -603,27 +603,13 @@
+   commandEncoder->release();
+   commandBuffer->release();
+ 
+-  // transfer from GPU to CPU
+-  MTL::Buffer *stagingBuffer = device->newBuffer(bufferSize, MTL::ResourceStorageModeShared);
+-  copyCommandBuffer = queue->commandBuffer();
+-  if (copyCommandBuffer == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+-  blitCommandEncoder = copyCommandBuffer->blitCommandEncoder();
+-  if (blitCommandEncoder == 0) return VKFFT_ERROR_FAILED_TO_CREATE_COMMAND_LIST;
+-  blitCommandEncoder->copyFromBuffer(deviceBuffer, 0, stagingBuffer, 0, bufferSize);
+-  blitCommandEncoder->endEncoding();
+-  copyCommandBuffer->commit();
+-  copyCommandBuffer->waitUntilCompleted();
+-  blitCommandEncoder->release();
+-  copyCommandBuffer->release();
+-
+-  // compute powerspectrum
+-
++  // VkFFT has completed. Read its private buffer directly in the power spectrum kernel.
+   logMessage(debug, true, "Executing powerspectrum Metal kernel...\n");
+ 
+   commandBuffer = queue->commandBuffer();
+   MTL::ComputeCommandEncoder *encoder = commandBuffer->computeCommandEncoder();
+   encoder->setComputePipelineState(pipelinePowerspectrum);
+-  encoder->setBuffer(stagingBuffer, 0, 0);
++  encoder->setBuffer(deviceBuffer, 0, 0);
+   encoder->setBuffer(powerspectrumDeviceBuffer, 0, 1);
+   encoder->setBytes(&norm_factor, sizeof(norm_factor), 2);
+ 
+@@ -643,8 +629,6 @@
+ 
+   logMessage(debug, true, "Metal PS kernel execution successful...\n");
+ 
+-  stagingBuffer->release();
+-
+   memcpy(output.host_ptr, powerspectrumDeviceBuffer->contents(), fft_size * sizeof(float));
+ 
+   // set DC power to 0

@@ -1,0 +1,16 @@
+diff -ur b/metal/demod_binary_metal.cpp c/metal/demod_binary_metal.cpp
+--- b/metal/demod_binary_metal.cpp	2026-12-20 11:32:09.225327214 +0100
++++ c/metal/demod_binary_metal.cpp	2026-12-20 11:35:36.140155634 +0100
+@@ -480,6 +480,12 @@
+   else if (!strcmp(plan, "threads512")) configuration.aimThreads = 512;
+   else if (!strcmp(plan, "mem32")) configuration.coalescedMemory = 32;
+   else if (!strcmp(plan, "mem128")) configuration.coalescedMemory = 128;
++  else if (!strcmp(plan, "batch4")) configuration.groupedBatch[0] = 4;
++  else if (!strcmp(plan, "batch8")) configuration.groupedBatch[0] = 8;
++  else if (!strcmp(plan, "batch16")) configuration.groupedBatch[0] = 16;
++  else if (!strcmp(plan, "shared16")) configuration.sharedMemorySize = 16384;
++  else if (!strcmp(plan, "shared24")) configuration.sharedMemorySize = 24576;
++  else if (!strcmp(plan, "forward")) configuration.makeForwardPlanOnly = 1;
+   else if (!strcmp(plan, "lut")) configuration.useLUT = 1;
+   else if (!strcmp(plan, "lut4")) configuration.useLUT_4step = 1;
+   else if (!strcmp(plan, "lutshort")) {

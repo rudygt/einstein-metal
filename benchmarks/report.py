@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 from statistics import mean
+import csv
 import json
 
 root = Path(__file__).resolve().parent
@@ -11,6 +12,24 @@ for row in trials:
     key = "sha256" if row["variant"] == "adaptive" else "release20"
     if row["sha256"] != checks[key]:
         raise ValueError("Binary mismatch between trials and comparisons")
+
+with (root / "early-replays.csv").open(newline="") as f:
+    early = list(csv.DictReader(f))
+
+full = early + [row for row in trials if row["templates"] == 6662]
+if any(int(row["templates"]) != 6662 or int(row["candidates"]) != 100 for row in full):
+    raise ValueError("Unexpected full replay dimensions")
+elapsed = {row["variant"]: float(row["elapsed_s"]) for row in full}
+if len(elapsed) != len(full):
+    raise ValueError("Duplicate full replay variant")
+official = mean([elapsed["stock"], elapsed["repeat"]])
+elapsed["official"] = official
+print("6,662 templates, different load conditions across runs")
+for variant in ("official", "baseline", "direct", "paced", "release20", "adaptive"):
+    seconds = elapsed[variant]
+    print(f"{variant:9} | {seconds:6.2f} s | {6662/seconds:.2f} templates/s | "
+          f"{official/seconds:.2f}× official throughput")
+print(f"Adaptive elapsed time vs official mean: {elapsed['adaptive']/official-1:+.1%}\n")
 
 for count in sorted({row["templates"] for row in trials}, reverse=True):
     times, energy = [], []

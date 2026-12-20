@@ -2,26 +2,36 @@
 
 Experimental Metal optimizations for **BRP4A**, the Einstein@Home binary radio pulsar search. This repository contains a patch series, a standalone FFT benchmark, offline worker builds and numerical checks. It is an independent volunteer project.
 
-The first change removes a 48 MiB copy on every 12,582,912-point transform. The full worker goes further, keeping resampling, padding, the FFT, the power spectrum and harmonic summing in one Metal submission per template. The CPU still ranks candidates.
-
-**Start with the [direct buffer patch](metal/direct-spectrum.patch)** if you want to review one small change. The power spectrum kernel reads VkFFT's private output buffer directly. The host already waits for the transform before dispatching that kernel.
-
 ## What we measured
 
-One M2 MacBook Air with a 10-core GPU, plugged in. The full runs processed the same 6,662 orbital templates at different times.
+On one plugged-in M2 MacBook Air with a 10-core GPU, the official worker averaged **332.19 seconds** to search 6,662 orbital templates. Our adaptive worker finished the same input in **130.79 seconds** and returned the same 100 candidate identities in the same order.
 
-| Full replay | Fixed 20 ms (local 1.01) | Adaptive (local 1.02) |
-| --- | ---: | ---: |
-| Elapsed time | 146.67 s | 130.79 s |
-| Templates per second | 45.42 | 50.94 |
-| Mean whole-system power | 7.33 W | 7.91 W |
-| Whole-system energy | 1,076 J | 1,035 J |
+In these runs, version 1.02 processed **2.54× as many templates per second** as the official worker and took **60.6% less time**. Other CPU and GPU work competed with the official runs. We tested the later builds at different times, so the ratio may overstate the improvement attributable to the code.
 
-On the full replay, **version 1.02 processed 12.1% more templates per second** than version 1.01. It drew more power on average but finished sooner, using 3.8% less energy overall.
+| Worker | Main change | Elapsed | Templates/s | Throughput vs. official |
+| --- | --- | ---: | ---: | ---: |
+| Official 2.08 | Mean of two runs | 332.19 s | 20.05 | 1.00× |
+| Local baseline | Released source, no optimization patches | 338.75 s | 19.67 | 0.98× |
+| 0.99 | Remove the FFT output copy | 310.90 s | 21.43 | 1.07× |
+| 1.00 | Batch GPU work and move harmonic summing to Metal | 246.60 s | 27.02 | 1.35× |
+| 1.01 | Combine FFT and harmonic passes, use 20 ms pacing | 146.67 s | 45.42 | 2.26× |
+| **1.02** | **One GPU submission per template and adaptive pacing** | **130.79 s** | **50.94** | **2.54×** |
+
+The [early replay timings](benchmarks/early-replays.csv) include both official runs (`stock` and `repeat`) and one run per local build through 1.00. The [later trial records](benchmarks/trials.jsonl) include one full run each for 1.01 and 1.02. Run `python3 benchmarks/report.py` to recalculate the table.
+
+### What changed from 1.01 to 1.02
+
+On the full replay, **1.02 processed 12.1% more templates per second than 1.01**. Mean whole-system power rose from 7.33 W to 7.91 W, but the shorter run used **3.8% less energy** (1,035 J versus 1,076 J). More runs are needed to estimate typical energy savings.
 
 On a shorter test with 384 templates, **version 1.02 delivered 5.4% higher throughput**. Including startup, it averaged 10.62 seconds per run, compared with 11.20 seconds for version 1.01. We ran each build twice, with the two adaptive runs between the two fixed-interval runs.
 
-The [trial records](benchmarks/trials.jsonl) cover our own builds only. Version 1.02 also changes GPU submission and FFT settings, so we can’t attribute the gains to pacing alone. More runs are needed to estimate typical energy savings.
+Version 1.02 also changes GPU submission and FFT settings, so we can’t attribute the gains to pacing alone.
+
+### Inside the Metal pipeline
+
+The first change removes a 48 MiB copy on every 12,582,912-point transform. The full worker goes further, keeping resampling, padding, the FFT, the power spectrum and harmonic summing in one Metal submission per template. The CPU still ranks candidates.
+
+**Start with the [direct buffer patch](metal/direct-spectrum.patch)** if you want to review one small change. The power spectrum kernel reads VkFFT's private output buffer directly. The host already waits for the transform before dispatching that kernel.
 
 In a separate synthetic test of the direct buffer patch, median time inside `run_fft` fell from 18.712 ms to 13.978 ms across 160 paired runs. All 1,006,633,120 power bins compared bit for bit. Another worker was using the GPU during this test. The 25.3% reduction applies to this stage alone. See [trial 1](benchmarks/m2-pairs-1.csv) and [trial 2](benchmarks/m2-pairs-2.csv).
 

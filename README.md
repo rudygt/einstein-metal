@@ -17,7 +17,11 @@ One M2 MacBook Air with a 10-core GPU, plugged in. The full runs processed the s
 | Mean whole-system power | 7.33 W | 7.91 W |
 | Whole-system energy | 1,076 J | 1,035 J |
 
-**Throughput rose 12.1% over our previous build** in this pair. System energy fell 3.8% even as mean power rose. A shorter 384-template test in fixed, adaptive, adaptive, fixed order showed a 5.4% throughput gain including startup. More runs are needed to estimate typical energy savings. The new build also changes GPU submission and FFT settings, so this experiment cannot isolate the effect of pacing. The [trial records](benchmarks/trials.jsonl) cover our own builds only.
+On the full replay, **version 1.02 processed 12.1% more templates per second** than version 1.01. It drew more power on average but finished sooner, using 3.8% less energy overall.
+
+On a shorter test with 384 templates, **version 1.02 delivered 5.4% higher throughput**. Including startup, it averaged 10.62 seconds per run, compared with 11.20 seconds for version 1.01. We ran each build twice, with the two adaptive runs between the two fixed-interval runs.
+
+The [trial records](benchmarks/trials.jsonl) cover our own builds only. Version 1.02 also changes GPU submission and FFT settings, so we can’t attribute the gains to pacing alone. More runs are needed to estimate typical energy savings.
 
 In a separate synthetic test of the direct buffer patch, median time inside `run_fft` fell from 18.712 ms to 13.978 ms across 160 paired runs. All 1,006,633,120 power bins compared bit for bit. Another worker was using the GPU during this test. The 25.3% reduction applies to this stage alone. See [trial 1](benchmarks/m2-pairs-1.csv) and [trial 2](benchmarks/m2-pairs-2.csv).
 

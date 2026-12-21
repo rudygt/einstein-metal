@@ -4,7 +4,9 @@ Experimental Metal optimizations for **BRP4A**, the Einstein@Home binary radio p
 
 ## What we measured
 
-On one plugged-in M2 MacBook Air with a 10-core GPU, the official worker averaged **332.19 seconds** to search 6,662 orbital templates. Our adaptive worker finished the same input in **130.79 seconds** and returned the same 100 candidate identities in the same order.
+We ran the benchmarks on a 13-inch MacBook Pro (`Mac14,7`) with an Apple M2, a 10-core GPU and 16 GB of memory. The Mac was plugged in throughout testing.
+
+The official worker averaged **332.19 seconds** to search 6,662 orbital templates. Our adaptive worker finished the same input in **130.79 seconds** and returned the same 100 candidate identities in the same order.
 
 In these runs, version 1.02 processed **2.54× as many templates per second** as the official worker and took **60.6% less time**. Other CPU and GPU work competed with the official runs. We tested the later builds at different times, so the ratio may overstate the improvement attributable to the code.
 

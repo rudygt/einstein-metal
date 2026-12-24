@@ -12,7 +12,7 @@ if [[ -e init_data.xml || -e ../init_data.xml ]]; then
     echo "Use a scratch directory outside BOINC." >&2
     exit 1
 fi
-for run in baseline direct release20 adaptive; do
+for run in baseline direct release20 adaptive defaultfft fused; do
     if [[ ! -x "$run/worker" ]]; then
         echo "Build $run before replaying." >&2
         exit 1
@@ -24,7 +24,7 @@ cp "$1" repeat/worker
 cp "$2" inputs/series.bin4
 cp "$3" inputs/bank
 cp "$4" inputs/zap
-for run in stock repeat baseline direct release20 adaptive; do
+for run in stock repeat baseline direct release20 adaptive defaultfft fused; do
     (
         cd "$run"
         if [[ -e init_data.xml || -e status.cpt || -e results.cand0 ]]; then
@@ -37,4 +37,6 @@ for run in stock repeat baseline direct release20 adaptive; do
     )
 done
 python3 "$here/verify_replay.py" stock repeat stock baseline stock direct \
-    stock release20 stock adaptive repeat adaptive release20 adaptive
+    stock release20 stock adaptive repeat adaptive release20 adaptive stock defaultfft
+# The fused FFT rounds differently. Significance can move by two printed units.
+python3 "$here/verify_replay.py" --max-units 2 stock fused repeat fused

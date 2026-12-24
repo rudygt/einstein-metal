@@ -1,0 +1,10 @@
+--- a/metal/demod_binary_metal.cpp
++++ b/metal/demod_binary_metal.cpp
+@@ -439,7 +439,6 @@
+   configuration.device = device;
+   configuration.queue = queue;
+ 
+-  if (nsamples == 12582912) configuration.coalescedMemory = 128;
+   VkFFTResult res = initializeVkFFT(&app, configuration);
+   if (res != VKFFT_SUCCESS) {
+     logMessage(error, true, "Couldn't initialize VkFFT! Error: %i\n", res);

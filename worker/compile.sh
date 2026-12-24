@@ -3,7 +3,7 @@
 set -eu
 variant=${1:-direct}
 case "$variant" in
-    direct|baseline|batch|harmonics|check|paced|trace|trace24|trace20|joined|joined20|joined20tune|joined20groups|adaptive|release20) ;;
+    direct|baseline|batch|harmonics|check|paced|trace|trace24|trace20|joined|joined20|joined20tune|joined20groups|adaptive|release20|defaultfft|fused|fusedcheck) ;;
     *) echo "Unknown worker variant" >&2; exit 2 ;;
 esac
 mkdir -p "$variant"
@@ -18,7 +18,7 @@ if [[ $variant != baseline ]]; then
     patch -p2 -d "build-$variant" < ../direct-spectrum.patch
 fi
 case "$variant" in
-    trace|trace24|trace20|joined|joined20|joined20tune|joined20groups|adaptive|release20) base=paced ;;
+    trace|trace24|trace20|joined|joined20|joined20tune|joined20groups|adaptive|release20|defaultfft|fused|fusedcheck) base=paced ;;
     *) base=$variant ;;
 esac
 if [[ $base == batch || $base == harmonics || $base == check || $base == paced ]]; then
@@ -32,7 +32,13 @@ fi
 if [[ $base == paced ]]; then
     patch -p1 -d "build-$variant" < "$here/../opt/pace.patch"
 fi
-if [[ $variant == release20 || $variant == adaptive ]]; then
+is_adaptive=
+is_fused=
+case "$variant" in
+    adaptive|defaultfft) is_adaptive=1 ;;
+    fused|fusedcheck) is_adaptive=1; is_fused=1 ;;
+esac
+if [[ $variant == release20 || -n $is_adaptive ]]; then
     patch -p1 -d "build-$variant" < "$here/../release/worker.patch"
 fi
 if [[ $variant == trace* || $variant == joined* ]]; then
@@ -55,10 +61,24 @@ if [[ $variant == joined20groups ]]; then
     patch -p1 -d "build-$variant" < "$here/../tune/groups.patch"
 fi
 frameworks=(-framework Metal)
-if [[ $variant == adaptive ]]; then
+defines=()
+if [[ -n $is_adaptive ]]; then
     patch -p1 -d "build-$variant" < "$here/../adaptive/worker.patch"
     cp "$here/../adaptive/"{adaptive,policy}.hpp "build-$variant/"
     frameworks+=(-framework IOKit)
+fi
+if [[ $variant == defaultfft ]]; then
+    patch -p1 -d "build-$variant" < "$here/../adaptive/default-fft.patch"
+fi
+if [[ -n $is_fused ]]; then
+    # These replace the Metal host code, shader and pacing policy from the earlier patches.
+    cp "$here/../fused/"demod_binary_metal.{cpp,metal} "build-$variant/metal/"
+    cp "$here/../fused/policy.hpp" "build-$variant/"
+    if [[ $variant == fused ]]; then
+        defines+=(-DERP_M2OPT_RELEASE104)
+    else
+        defines+=(-DERP_VARIANT_m2opt_check)
+    fi
 fi
 cd "build-$variant"
 printf '#define ERP_GIT_VERSION "local-metal-%s-v1-base-f08178e2b27a"\n' "$variant" >erp_git_version.h
@@ -67,7 +87,10 @@ from pathlib import Path
 src = Path("metal/demod_binary_metal.cpp")
 shader = src.with_suffix(".metal").read_text()
 Path("embedded.h").write_text('static const char sourceMSL[] = R"MSL(' + shader + ')MSL";\n')
-code = src.read_text().replace('#include <default.metallib.h>', '#include "embedded.h"')
+code = src.read_text()
+if '#include "embedded.h"' in code:
+    raise SystemExit  # The fused source already compiles the embedded shader.
+code = code.replace('#include <default.metallib.h>', '#include "embedded.h"')
 a = code.index('  // load serialized Metal library')
 b = code.index('  if (!library)', a)
 code = code[:a] + """  // Compile the embedded kernel using the release's math options.
@@ -80,7 +103,7 @@ code = code[:a] + """  // Compile the embedded kernel using the release's math o
 """ + code[b:]
 src.write_text(code)
 PY
-clang++ -O3 -std=c++17 -D"ERP_VARIANT_$variant" -DNDEBUG -DLOGLEVEL=info -DHAVE_INLINE -DBOINCIFIED -DUSE_METAL -DVKFFT_BACKEND=5 \
+clang++ -O3 -std=c++17 -D"ERP_VARIANT_$variant" ${defines[@]+"${defines[@]}"} -DNDEBUG -DLOGLEVEL=info -DHAVE_INLINE -DBOINCIFIED -DUSE_METAL -DVKFFT_BACKEND=5 \
   -I. -I../local/include -I../boinc -I../boinc/lib -I../boinc/api -I"$(xcrun --show-sdk-path)/usr/include/libxml2" \
   -isystem ../../metal-cpp -isystem ../../VkFFT-1.3.4/vkFFT \
   -x c++ demod_binary.c metal/demod_binary_metal.cpp $hs_source hs_common.c rngmed.c erp_boinc_ipc.cpp erp_getopt.c erp_getopt1.c erp_utilities.cpp erp_boinc_wrapper.cpp \

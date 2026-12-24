@@ -57,6 +57,13 @@ class ScientificReview(unittest.TestCase):
             self.write("direct", row)
             with self.assertRaises(ValueError):
                 compare_runs(baseline, current)
+        # A wider score limit never excuses a changed identity or harmonic count.
+        self.write("direct", "1 2 3 4 5 9.12123 8")
+        self.assertEqual(compare_runs(baseline, current, 2)["max_printed_units"][5], 2)
+        for row in ("1 2 3 4 5 9.12124 8", "1 2 3 4 5 9.12121 4", "2 2 3 4 5 9.12121 8"):
+            self.write("direct", row)
+            with self.assertRaises(ValueError):
+                compare_runs(baseline, current, 2)
 
 
 if __name__ == "__main__":
